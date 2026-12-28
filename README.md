@@ -35,7 +35,7 @@ Windows support is experimental and requires Direct3D 12. Extract the Windows ZI
 
 Logical size and allocated blocks can differ. Folder percentages refer to the measured contents of the open directory. Drops counts hard-linked files once per scan. Permissions, shared blocks, quotas and snapshots may affect totals and recoverable space.
 
-Linux uses `statx` and `statvfs`. Windows uses Unicode Win32 APIs, lists fixed, removable and RAM drives with letters, and skips reparse points such as junctions. Network shares and long Windows paths beyond the traditional Win32 path limit are outside this alpha's scope. Deep or inaccessible entries can produce partial results. Scans yield between batches. Disk operations can still block the window.
+Linux uses `statx` and `statvfs`. Windows uses Unicode Win32 APIs, lists fixed, removable and RAM drives with letters, and skips reparse points such as junctions. Scans, renames and cleanup handle Windows paths beyond 260 characters, but **Open** and the Recycle Bin do not. Network shares are outside this alpha's scope. Deep or inaccessible entries can produce partial results. Scans yield between batches. Disk operations can still block the window.
 
 ## Build from source
 
