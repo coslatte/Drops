@@ -11,20 +11,23 @@
 #include <wchar.h>
 #include "native_disk.h"
 
-#define PATH_CAP MAX_PATH
+/* Paths use the extended \\?\ form, which lifts the MAX_PATH limit and keeps names literal.
+   They are too large for the stack, so buffers are static and cursors only store a length. */
+#define PATH_CAP 32768
+#define PREFIX 4
 #define MAX_DEPTH 256
 typedef struct {
     HANDLE search;
     WIN32_FIND_DATAW data;
-    WCHAR path[PATH_CAP];
+    size_t length;
     int pending;
 } Cursor;
 
 static Cursor stack[MAX_DEPTH];
 static size_t depth;
-static WCHAR current[PATH_CAP], root[] = L"C:\\";
-static char path_utf8[4 * PATH_CAP], name_utf8[4 * PATH_CAP];
-static char drive[4], label[4 * PATH_CAP], format[128];
+static WCHAR current[PATH_CAP], walk[PATH_CAP], root[] = L"C:\\";
+static char path_utf8[4 * PATH_CAP], name_utf8[4 * MAX_PATH];
+static char drive[4], label[4 * MAX_PATH], format[128];
 static DWORD drives, drive_index;
 static uint64_t parent_id, mount_id;
 static int cache_view;
@@ -39,32 +42,65 @@ const char *drops_format(void) { return format; }
 static int utf8(const WCHAR *wide, char *out, int size) {
     return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, out, size, NULL, NULL) != 0;
 }
-static int wide(const uint8_t *raw, size_t len, WCHAR *out) {
+static int wide(const uint8_t *raw, size_t len, WCHAR *out, int size) {
     if (!raw || !len || len >= 4 * PATH_CAP || memchr(raw, 0, len))
         return 0;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)raw, (int)len, out,
-                                PATH_CAP - 1);
+                                size - 1);
     out[n] = 0;
     return n != 0;
 }
 static int filename(const uint8_t *raw, size_t len, WCHAR *out) {
-    if (!wide(raw, len, out) || wcspbrk(out, L"\\/:*?\"<>|"))
+    if (!wide(raw, len, out, MAX_PATH) || wcspbrk(out, L"\\/:*?\"<>|"))
         return 0;
     WCHAR end = out[wcslen(out) - 1];
     return end != L'.' && end != L' ';
 }
-static int join(WCHAR *out, const WCHAR *parent, const WCHAR *leaf) {
-    size_t n = wcslen(parent);
-    if (n + wcslen(leaf) + 2 > PATH_CAP)
+// Extended paths would let a rename create device names that other programs cannot open.
+static int reserved(const WCHAR *leaf) {
+    static const WCHAR *const names[] = {L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"};
+    size_t n = wcscspn(leaf, L".");
+    while (n && leaf[n - 1] == L' ')
+        --n;
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i)
+        if (n == wcslen(names[i]) && !_wcsnicmp(leaf, names[i], n))
+            return 1;
+    return n == 4 && (!_wcsnicmp(leaf, L"COM", 3) || !_wcsnicmp(leaf, L"LPT", 3)) &&
+           wcschr(L"0123456789\u00b9\u00b2\u00b3", leaf[3]);
+}
+// Append a leaf to the directory in path[0..length) and return the new length, or 0 if it is too long.
+static size_t append(WCHAR *path, size_t length, const WCHAR *leaf) {
+    size_t n = wcslen(leaf), slash = path[length - 1] != L'\\';
+    if (length + slash + n >= PATH_CAP)
         return 0;
-    wcscpy(out, parent);
-    if (out[n - 1] != L'\\')
-        wcscat(out, L"\\");
-    wcscat(out, leaf);
-    return 1;
+    if (slash)
+        path[length++] = L'\\';
+    wmemcpy(path + length, leaf, n + 1);
+    return length + n;
+}
+// Drive paths come from earlier scans, so keep them literal. Only relative paths are resolved.
+static size_t extend(const WCHAR *path, WCHAR *out) {
+    size_t n = wcslen(path);
+    if (n > 2 && path[1] == L':' && wcschr(L"\\/", path[2])) {
+        if (n >= PATH_CAP - PREFIX)
+            return 0;
+        wmemcpy(out + PREFIX, path, n + 1);
+    } else {
+        n = GetFullPathNameW(path, PATH_CAP - PREFIX, out + PREFIX, NULL);
+        if (n < 3 || n >= PATH_CAP - PREFIX || out[PREFIX + 1] != L':')
+            return 0;
+    }
+    wmemcpy(out, L"\\\\?\\", PREFIX);
+    n += PREFIX;
+    for (size_t i = PREFIX; i < n; ++i)
+        if (out[i] == L'/')
+            out[i] = L'\\';
+    if (n > PREFIX + 3 && out[n - 1] == L'\\')
+        out[--n] = 0;
+    return n;
 }
 static int capacity(const WCHAR *path, struct capacity *out) {
-    WCHAR base[PATH_CAP];
+    static WCHAR base[PATH_CAP];
     DWORD serial, flags;
     ULARGE_INTEGER available, total, free_bytes;
     if (!GetVolumePathNameW(path, base, PATH_CAP) ||
@@ -93,12 +129,12 @@ uint64_t drops_volume(struct capacity *out) {
         UINT type = GetDriveTypeW(root);
         if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK)
             continue;
-        WCHAR volume[PATH_CAP], fs[32];
+        WCHAR volume[MAX_PATH], fs[32];
         if (!capacity(root, out) ||
-            !GetVolumeInformationW(root, volume, PATH_CAP, NULL, NULL, NULL, fs, 32))
+            !GetVolumeInformationW(root, volume, MAX_PATH, NULL, NULL, NULL, fs, 32))
             continue;
         snprintf(drive, sizeof drive, "%c:/", 'A' + (int)i);
-        char title[4 * PATH_CAP] = "";
+        char title[4 * MAX_PATH] = "";
         if (!utf8(volume, title, sizeof title) || !utf8(fs, format, sizeof format))
             continue;
         snprintf(label, sizeof label, "%s (%c:)", *title ? title : "Local drive", drive[0]);
@@ -140,14 +176,15 @@ static int inspect(const WCHAR *path, struct node *out) {
     CloseHandle(h);
     return ok;
 }
-static int begin(Cursor *cursor, const WCHAR *path) {
-    WCHAR search[PATH_CAP];
-    if (!join(search, path, L"*"))
+static int begin(Cursor *cursor, WCHAR *path, size_t length) {
+    if (!append(path, length, L"*"))
         return 0;
-    wcscpy(cursor->path, path);
-    cursor->search = FindFirstFileW(search, &cursor->data);
+    cursor->length = length;
+    cursor->search = FindFirstFileW(path, &cursor->data);
     cursor->pending = cursor->search != INVALID_HANDLE_VALUE;
-    return cursor->pending || GetLastError() == ERROR_FILE_NOT_FOUND;
+    int ok = cursor->pending || GetLastError() == ERROR_FILE_NOT_FOUND;
+    path[length] = 0;
+    return ok;
 }
 static void finish(Cursor *cursor) {
     if (cursor->search != INVALID_HANDLE_VALUE)
@@ -171,30 +208,32 @@ void drops_stop(void) {
 }
 
 // Use the known-folder API, never an arbitrary TEMP environment override.
-static int temp_path(WCHAR *path) {
-    WCHAR local[PATH_CAP];
+static size_t temp_path(WCHAR *path) {
+    WCHAR local[MAX_PATH];
+    size_t n;
     return SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, local)) &&
-           join(path, local, L"Temp");
+                   (n = extend(local, path))
+               ? append(path, n, L"Temp")
+               : 0;
 }
 uint64_t drops_open(const uint8_t *raw, size_t len, uint64_t mount, uint64_t cache,
                     struct capacity *out) {
-    WCHAR path[PATH_CAP], resolved[PATH_CAP];
-    if (cache ? !temp_path(path) : !wide(raw, len, path))
-        return 0;
-    DWORD n = GetFullPathNameW(path, PATH_CAP, resolved, NULL);
-    if (n < 3 || n >= PATH_CAP || resolved[1] != L':' || resolved[2] != L'\\')
-        return 0;
-    if (n > 3 && resolved[n - 1] == L'\\')
-        resolved[n - 1] = 0;
+    static WCHAR path[PATH_CAP], resolved[PATH_CAP];
+    static char visible[sizeof path_utf8];
+    size_t n = 0;
+    if (cache)
+        n = temp_path(resolved);
+    else if (wide(raw, len, path, PATH_CAP))
+        n = extend(path, resolved);
     struct node dir = {0};
     Cursor cursor;
-    char visible[sizeof path_utf8];
-    if (!inspect(resolved, &dir) || !dir.directory || !capacity(resolved, out) ||
-        (mount && mount != out->mount) || !utf8(resolved, visible, sizeof visible) ||
-        !begin(&cursor, resolved))
+    if (!n || !inspect(resolved, &dir) || !dir.directory || !capacity(resolved, out) ||
+        (mount && mount != out->mount) || !utf8(resolved + PREFIX, visible, sizeof visible) ||
+        !begin(&cursor, resolved, n))
         return 0;
     drops_stop();
     wcscpy(current, resolved);
+    wcscpy(walk, resolved);
     for (char *p = visible; *p; ++p)
         if (*p == '\\')
             *p = '/';
@@ -218,15 +257,15 @@ int64_t drops_next(struct node *out) {
                 return -1;
             continue;
         }
-        WCHAR path[PATH_CAP];
-        if (!join(path, cursor->path, cursor->data.cFileName) || !inspect(path, out))
+        size_t length = append(walk, cursor->length, cursor->data.cFileName);
+        if (!length || !inspect(walk, out))
             return -1;
         if (depth == 1 && !utf8(cursor->data.cFileName, name_utf8, sizeof name_utf8))
             return -1;
         if (out->nanos + 1 != mount_id)
             out->boundary = 1;
         if (out->directory && !out->boundary) {
-            if (depth == MAX_DEPTH || !begin(&stack[depth], path))
+            if (depth == MAX_DEPTH || !begin(&stack[depth], walk, length))
                 return 2;
             ++depth;
         }
@@ -250,17 +289,20 @@ static int matches(const struct node *a, const struct node *b) {
            a->nanos == b->nanos;
 }
 static int checked(const uint8_t *raw, size_t len, const struct node *expected, WCHAR *path) {
-    WCHAR leaf[PATH_CAP];
+    WCHAR leaf[MAX_PATH];
     struct node dir = {0}, item = {0};
-    return expected->depth == 1 && filename(raw, len, leaf) && join(path, current, leaf) &&
+    wcscpy(path, current);
+    return expected->depth == 1 && filename(raw, len, leaf) && append(path, wcslen(path), leaf) &&
            inspect(current, &dir) && dir.directory && dir.inode == parent_id &&
            dir.nanos + 1 == mount_id && inspect(path, &item) && matches(&item, expected);
 }
 uint64_t drops_rename(const uint8_t *raw, size_t len, const struct node *expected, const uint8_t *dest,
                       size_t dest_len) {
-    WCHAR path[PATH_CAP], leaf[PATH_CAP], target[PATH_CAP];
-    return checked(raw, len, expected, path) && filename(dest, dest_len, leaf) &&
-           join(target, current, leaf) && MoveFileW(path, target);
+    static WCHAR path[PATH_CAP], target[PATH_CAP];
+    WCHAR leaf[MAX_PATH];
+    wcscpy(target, current);
+    return checked(raw, len, expected, path) && filename(dest, dest_len, leaf) && !reserved(leaf) &&
+           append(target, wcslen(target), leaf) && MoveFileW(path, target);
 }
 static int recycle(const WCHAR *path) {
     HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -290,16 +332,20 @@ static int recycle(const WCHAR *path) {
     return SUCCEEDED(hr) && !aborted;
 }
 uint64_t drops_desktop(const uint8_t *raw, size_t len, const struct node *expected, uint64_t trash) {
-    WCHAR path[PATH_CAP];
-    if (!checked(raw, len, expected, path))
+    static WCHAR path[PATH_CAP];
+    struct node item = {0};
+    // The shell needs an ordinary path. Refuse it if it is too long or names a different object.
+    const WCHAR *plain = path + PREFIX;
+    if (!checked(raw, len, expected, path) || wcslen(plain) >= MAX_PATH || !inspect(plain, &item) ||
+        !matches(&item, expected))
         return 0;
     if (trash)
-        return recycle(path);
-    return (INT_PTR)ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL) > 32;
+        return recycle(plain);
+    return (INT_PTR)ShellExecuteW(NULL, L"open", plain, NULL, NULL, SW_SHOWNORMAL) > 32;
 }
 
 // Hold each directory without delete sharing and delete the validated object by handle.
-static int clear_item(const WCHAR *path, const struct node *expected, unsigned level) {
+static int clear_item(WCHAR *path, size_t length, const struct node *expected, unsigned level) {
     if (level >= MAX_DEPTH)
         return 0;
     HANDLE h = open_item(path, 1);
@@ -310,12 +356,12 @@ static int clear_item(const WCHAR *path, const struct node *expected, unsigned l
              (!expected || matches(&item, expected));
     if (ok && item.directory) {
         Cursor *cursor = calloc(1, sizeof *cursor);
-        ok = cursor && begin(cursor, path);
+        ok = cursor && begin(cursor, path, length);
         if (ok) {
             int status;
             while ((status = advance(cursor)) > 0) {
-                WCHAR child[PATH_CAP];
-                if (!join(child, path, cursor->data.cFileName) || !clear_item(child, NULL, level + 1)) {
+                size_t child = append(path, length, cursor->data.cFileName);
+                if (!child || !clear_item(path, child, NULL, level + 1)) {
                     ok = 0;
                     break;
                 }
@@ -333,7 +379,7 @@ static int clear_item(const WCHAR *path, const struct node *expected, unsigned l
     return ok;
 }
 uint64_t drops_clean(const uint8_t *raw, size_t len, const struct node *expected) {
-    WCHAR path[PATH_CAP], temp[PATH_CAP];
+    static WCHAR path[PATH_CAP], temp[PATH_CAP];
     if (!cache_view || depth || !temp_path(temp) || _wcsicmp(temp, current))
         return 0;
     HANDLE parent =
@@ -341,7 +387,7 @@ uint64_t drops_clean(const uint8_t *raw, size_t len, const struct node *expected
                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (parent == INVALID_HANDLE_VALUE)
         return 0;
-    int ok = checked(raw, len, expected, path) && clear_item(path, expected, 0);
+    int ok = checked(raw, len, expected, path) && clear_item(path, wcslen(path), expected, 0);
     CloseHandle(parent);
     return ok;
 }
