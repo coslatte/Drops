@@ -101,7 +101,10 @@ test "cancelled scans discard late batches" {
         let _ = on(mut s, .Tick(old), ui.Cmds.new<Msg>())
         assert s.processed == first
         let id = s.generation
-        let _ = on(mut s, .Tick(id), ui.Cmds.new<Msg>())
+        for _ in 0..2101 {
+            if !s.scanning { break }
+            let _ = on(mut s, .Tick(id), ui.Cmds.new<Msg>())
+        }
         assert !s.scanning && s.errors == 0 && s.processed == 2101
     }
 }

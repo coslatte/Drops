@@ -65,7 +65,7 @@ fn confirm(mut s: State) needs { Disk } {
     if s.path != "" { s.notice = move message; s.success = success }
 }
 
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Disk, std.sys.Fs, std.sys.Env } {
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Disk, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let before = s.generation
     match move msg {
         .SetTheme(follow) => {
@@ -109,7 +109,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .Tick(id) => {
             if s.scanning && id == s.generation {
                 batch(mut s)
-                if s.scanning { cmds.after(std.time.millis(8), .Tick(id)) }
+                if s.scanning { cmds.after(std.time.millis(1), .Tick(id)) }
             }
         }
         .Stop => {
@@ -144,7 +144,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
     }
     if s.scanning && before != s.generation {
         batch(mut s)
-        if s.scanning { cmds.after(std.time.millis(8), .Tick(s.generation)) }
+        if s.scanning { cmds.after(std.time.millis(1), .Tick(s.generation)) }
     }
     move cmds
 }
