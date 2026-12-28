@@ -55,6 +55,8 @@ pub struct Entry {
     nested: bool = false
 }
 
+const BATCH_MS: u64 = 30
+
 @derive(Copy, Eq)
 pub enum Panel { Closed, Details, Rename, Trash, Clean }
 
@@ -194,9 +196,12 @@ fn finish(mut s: State) {
     }
 }
 
-fn batch(mut s: State) needs { Disk } {
+// Scans share the UI thread, so stop after a short time as well as after 2048 items.
+fn batch(mut s: State) needs { Disk, std.sys.Clock } {
     let node = Node {}
-    for _ in 0..2048 {
+    let timer = std.time.Timer.start()
+    for i in 0u64..2048 {
+        if i % 32 == 31 && timer.elapsed_ms() >= BATCH_MS { return }
         let result = Disk.next(mut node)
         if result == 0 {
             finish(mut s)
