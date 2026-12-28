@@ -1,21 +1,30 @@
 name: Build Windows alpha
 on: workflow_dispatch
 permissions:
-  contents: read
+  contents: write
 jobs:
   package:
+    if: github.ref_type == 'tag' && contains(github.ref_name, '-alpha.')
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Compile and package Drops
         shell: pwsh
         run: ./scripts/build-windows.ps1 -DownloadCompiler
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: Drops-windows-x86_64
-          path: dist/Drops-windows-x86_64.zip
-          if-no-files-found: error
-          retention-days: 5
+      - name: Attach the ZIP to the matching draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+-alpha\.\d+$') { throw 'Expected an alpha version tag.' }
+          $draft = gh release view $tag --json isDraft --jq .isDraft
+          if ($draft -ne 'true') { throw 'Create a draft release for this tag first.' }
+          $zip = "Drops-$($tag.Substring(1))-windows-x86_64.zip"
+          Rename-Item 'dist/Drops-windows-x86_64.zip' $zip
+          gh release upload $tag "dist/$zip"

@@ -10,6 +10,6 @@ options=('!strip' '!debug')
 
 package() {
     install -d "$pkgdir/usr"
-    cp -a "$startdir/../dist/arch/." "$pkgdir/usr/"
+    cp -R "$startdir/../dist/arch/." "$pkgdir/usr/"
     install -Dm644 "$startdir/drops.desktop" "$pkgdir/usr/share/applications/drops.desktop"
 }
