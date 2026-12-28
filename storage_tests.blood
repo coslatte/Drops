@@ -56,7 +56,8 @@ test "native scan, refresh and rename without overwriting" {
         let sub = temp.join("folder")?
         std.sys.Fs.make_dir_all(sub)?
         std.sys.write_text(std.path.join(sub, ".hidden"), "sample")?
-        std.sys.Fs.symlink(sub, temp.join("link")?)?
+        // Fs.symlink fails on Windows (anomalyco/blood#1471). This makes a junction there.
+        std.r#test.make_dir_link(temp.join("link")?, sub)?
         let s = State {}
         start(mut s, temp.path(), 0, false)
         while s.scanning { batch(mut s) }
