@@ -1,0 +1,17 @@
+Package {
+    name: "drops"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "drops.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: Ffi {
+        symbols: ["drops_*"]
+        linux: Link { c_sources: ["native_scan.c"] }
+        windows: Link {
+            c_sources: ["native_windows.c"]
+            libs: ["shell32", "ole32", "uuid"]
+        }
+    }
+}

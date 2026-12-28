@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+args=()
+for arg in "$@"; do
+  [[ "$arg" == "-fno-gnu-inline-asm" ]] || args+=("$arg")
+done
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$DROPS_HEADERS" -L"$DROPS_LIB" \
+  '-Wl,-rpath,$ORIGIN/../lib/drops' "${args[@]}"

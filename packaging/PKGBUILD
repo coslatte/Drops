@@ -1,0 +1,15 @@
+pkgname=drops
+pkgver=0.1.0_alpha.1
+pkgrel=1
+pkgdesc='Desktop storage explorer and cache manager (alpha)'
+arch=('x86_64')
+url='https://github.com/coslatte/Drops'
+license=('custom')
+depends=('glibc' 'wayland' 'libxkbcommon' 'libxcb' 'harfbuzz' 'fontconfig' 'freetype2' 'vulkan-icd-loader' 'glib2' 'xdg-utils')
+options=('!strip' '!debug')
+
+package() {
+    install -d "$pkgdir/usr"
+    cp -a "$startdir/../dist/arch/." "$pkgdir/usr/"
+    install -Dm644 "$startdir/drops.desktop" "$pkgdir/usr/share/applications/drops.desktop"
+}

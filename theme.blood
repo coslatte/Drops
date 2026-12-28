@@ -1,0 +1,66 @@
+namespace drops
+
+@derive(Copy, Eq)
+pub struct Palette {
+    background: u32 = 0x100e11
+    surface: u32 = 0x1c181d
+    sidebar: u32 = 0x151216
+    foreground: u32 = 0xfff6f7
+    accent: u32 = 0xff4359
+    red: u32 = 0xff7782
+    primary: u32 = 0xbf1435
+}
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+fn readable(ink: ui.Color, bg: ui.Color, fallback: ui.Color) -> ui.Color {
+    if contrast(ink, bg) >= 4.5 { return ink }
+    let endpoint = if luminance(bg) > 0.179 { rgb(0x000000) } else { rgb(0xffffff) }
+    for i in 1..10 {
+        let candidate = ui.Color.mix_srgb(ink, endpoint, i.to_f32() / 10.0)
+        if contrast(candidate, bg) >= 4.5 { return candidate }
+    }
+    if contrast(fallback, bg) >= 4.5 { fallback } else { endpoint }
+}
+
+fn parse_palette(source: str) -> Option<Palette> {
+    let result = Palette {}
+    let keys = Set.new<str>()
+    for line in source.lines() {
+        let parts = line.split("=")
+        if parts.len() != 2 { continue }
+        let key = parts[0].trim()
+        let value = parts[1].trim()
+        if !value.starts_with("\"#") || value.len() < 9 || value.byte(8) != 34 { continue }
+        let color = std.num.parse_u64_radix(value[2..8], 16) ?? 0x1000000u64
+        if color > 0xffffff { continue }
+        let hex = color.to_u32()
+        if key == "background" { result.background = hex }
+        else if key == "foreground" { result.foreground = hex }
+        else if key == "accent" { result.accent = hex; result.primary = hex }
+        else if key == "dark_background" { result.sidebar = hex }
+        else if key == "lighter_background" { result.surface = hex }
+        else if key == "red" { result.red = hex }
+        else { continue }
+        let _ = keys.insert(move key)
+    }
+    if keys.len() != 6 || contrast(rgb(result.foreground), rgb(result.background)) < 4.5 { return .None }
+    .Some(result)
+}
+
+fn omarchy_palette() -> Option<Palette> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    let path = "omarchy/current/theme/colors.toml"
+    let colors = std.sys.Fs.read_text(std.path.join(state, path)) ?? (std.sys.Fs.read_text(std.path.join(config, path)) ?? "")
+    parse_palette(colors)
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Drops
+Comment=Explore local storage and manage user caches
+Type=Application
+Exec=/usr/bin/drops
+Icon=drive-harddisk
+Terminal=false
+Categories=System;FileTools;Utility;

@@ -1,0 +1,602 @@
+namespace drops
+
+pub enum Msg {
+    SetTheme(bool), WatchTheme(u64), Overview, Select(u64), Here, Cache, Refresh, Up, Enter(u64), Tick(u64), Stop
+    Search(str), Page(u64), Open(u64), Ask(u64, Panel), RenameValue(str), Confirm, Cancel
+}
+
+fn load_theme(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    match omarchy_palette() {
+        .Some(colors) => { s.palette = colors; s.theme_missing = false }
+        .None => { s.palette = Palette {}; s.theme_missing = true }
+    }
+}
+
+fn refresh(mut s: State) needs { Disk } {
+    if s.path == "" {
+        overview(mut s)
+        return
+    }
+    let path = s.path.clone()
+    let generation = s.generation
+    start(mut s, path, s.space.mount, s.cache)
+    if generation == s.generation {
+        overview(mut s)
+        s.notice = "Folder no longer available. Select a volume to continue."
+    }
+}
+
+fn actionable(s: State, e: Entry, panel: Panel) -> bool {
+    if s.scanning || e.name == "" || e.node.boundary != 0 { return false }
+    if panel == .Details { return true }
+    if s.space.readonly != 0 { return false }
+    if panel == .Clean {
+        return s.cache && e.node.link == 0 && !e.nested && !e.partial && s.errors == 0
+    }
+    panel == .Rename || panel == .Trash
+}
+
+fn trash_name(s: State) -> str { if s.windows { "the Recycle Bin" } else { "Trash" } }
+
+fn cache_name(s: State) -> str { if s.windows { "Temporary files" } else { "User cache" } }
+
+fn confirm(mut s: State) needs { Disk } {
+    if s.selected >= s.entries.len() { return }
+    let e = s.entries[s.selected]
+    if !actionable(s, e, s.panel) { return }
+    let success = match s.panel {
+        .Clean => Disk.clean(e.name, e.node) != 0
+        .Trash => Disk.desktop(e.name, e.node, 1) != 0
+        .Rename => Disk.rename(e.name, e.node, s.rename_value) != 0
+        .Closed => return
+        .Details => return
+    }
+    let message = match s.panel {
+        .Clean => if success { "Item cleared. Available space updated." }
+                  else { "Cleanup incomplete. Check the remaining items and their permissions." }
+        .Trash => if success { "Moved to ${trash_name(s)}. Empty it to reclaim space." }
+                  else { "Could not move this item to ${trash_name(s)}. Check permissions and whether the volume supports recycling." }
+        .Rename => if success { "Item renamed." }
+                   else { "Could not rename this item. Check the name, permissions and whether the item has changed." }
+        .Closed => return
+        .Details => return
+    }
+    refresh(mut s)
+    if s.path != "" { s.notice = move message; s.success = success }
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Disk, std.sys.Fs, std.sys.Env } {
+    let before = s.generation
+    match move msg {
+        .SetTheme(follow) => {
+            s.follow = follow
+            s.theme_epoch += 1
+            s.theme_missing = false
+            if follow {
+                load_theme(mut s)
+                cmds.after(std.time.millis(2000), .WatchTheme(s.theme_epoch))
+            } else { s.palette = Palette {} }
+        }
+        .WatchTheme(epoch) => {
+            if s.follow && epoch == s.theme_epoch {
+                load_theme(mut s)
+                cmds.after(std.time.millis(2000), .WatchTheme(epoch))
+            }
+        }
+        .Overview => overview(mut s)
+        .Here => {
+            start(mut s, ".", 0, false)
+            if s.generation != before { s.working = s.path.clone() }
+        }
+        .Cache => start(mut s, "", 0, true)
+        .Select(i) => {
+            if i < s.volumes.len() {
+                let path = s.volumes[i].path.clone()
+                start(mut s, path, s.volumes[i].space.mount, false)
+            }
+        }
+        .Refresh => refresh(mut s)
+        .Up => {
+            let parent = parent_path(s)
+            start(mut s, parent, 0, false)
+        }
+        .Enter(i) => {
+            if i < s.entries.len() && s.entries[i].name != "" && s.entries[i].node.directory != 0 {
+                let path = std.path.join(s.path, s.entries[i].name)
+                start(mut s, path, 0, false)
+            }
+        }
+        .Tick(id) => {
+            if s.scanning && id == s.generation {
+                batch(mut s)
+                if s.scanning { cmds.after(std.time.millis(8), .Tick(id)) }
+            }
+        }
+        .Stop => {
+            if !s.scanning { return move cmds }
+            Disk.stop()
+            s.errors += 1
+            finish(mut s)
+            s.success = false
+            s.notice = "Scan stopped. Refresh to scan again."
+        }
+        .Search(value) => { s.search = move value; s.page = 0 }
+        .Page(page) => { s.page = page }
+        .Open(i) => {
+            if i < s.entries.len() {
+                let e = s.entries[i]
+                s.success = false
+                if Disk.desktop(e.name, e.node, 0) == 0 { s.notice = "Could not open this item." }
+                else { s.notice = "" }
+            }
+        }
+        .Ask(i, panel) => {
+            if i < s.entries.len() && actionable(s, s.entries[i], panel) {
+                s.selected = i
+                s.rename_value = s.entries[i].name.clone()
+                s.panel = panel
+                s.notice = ""
+            }
+        }
+        .RenameValue(value) => { s.rename_value = move value }
+        .Confirm => confirm(mut s)
+        .Cancel => { s.panel = .Closed }
+    }
+    if s.scanning && before != s.generation {
+        batch(mut s)
+        if s.scanning { cmds.after(std.time.millis(8), .Tick(s.generation)) }
+    }
+    move cmds
+}
+
+
+struct Styles {
+    canvas: ui.StyleId
+    rail: ui.StyleId
+    title: ui.StyleId
+    heading: ui.StyleId
+    metric: ui.StyleId
+    text: ui.StyleId
+    muted: ui.StyleId
+    label: ui.StyleId
+    highlight: ui.StyleId
+    panel: ui.StyleId
+    action: ui.StyleId
+    primary: ui.StyleId
+    danger: ui.StyleId
+    warning: ui.StyleId
+    subtle: ui.StyleId
+    selected: ui.StyleId
+    input: ui.StyleId
+    divider: ui.StyleId
+    fill: ui.StyleId
+    accent: ui.Color
+    track: ui.Color
+    primary_ink: ui.Color
+}
+
+fn styles(mut v: ui.View<Msg>, palette: Palette) -> Styles {
+    let bg = rgb(palette.background)
+    let fg = rgb(palette.foreground)
+    let panel = if contrast(fg, rgb(palette.surface)) >= 4.5 { rgb(palette.surface) } else { bg }
+    let sidebar = if contrast(fg, rgb(palette.sidebar)) >= 4.5 { rgb(palette.sidebar) } else { bg }
+    let accent = rgb(palette.accent)
+    let active = ui.Color.mix_srgb(sidebar, accent, 0.2)
+    let line = ui.Color.mix_srgb(panel, fg, 0.12)
+    let secondary = readable(ui.Color.mix_srgb(panel, fg, 0.68), panel, fg)
+    let strong = readable(accent, panel, fg)
+    let primary = rgb(palette.primary)
+    let on_primary = if luminance(primary) > 0.179 { rgb(0x000000) } else { rgb(0xffffff) }
+    let signal = readable(rgb(palette.red), ui.Color.mix_srgb(panel, fg, 0.07), fg)
+    let button = ui.Style {
+        radius: 8.0, pad: ui.Insets.xy(14.0, 10.0), color: .Some(fg),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+        bg: .Some(ui.Color.mix_srgb(panel, fg, 0.07)),
+        hover_bg: .Some(ui.Color.mix_srgb(panel, fg, 0.14)),
+        pressed_bg: .Some(ui.Color.mix_srgb(panel, accent, 0.26)),
+        border_w: 1.0, border: .Some(line), pressed_border: .Some(accent)
+    }
+    Styles {
+        canvas: v.style(ui.Style { bg: .Some(bg) }),
+        rail: v.style(ui.Style { bg: .Some(sidebar), pad: ui.Insets.xy(18.0, 26.0) }),
+        title: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(29.0, ui.FACE_BOLD) }),
+        heading: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }),
+        metric: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(23.0, ui.FACE_SEMIBOLD) }),
+        text: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }),
+        muted: v.style(ui.Style { color: .Some(secondary), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }),
+        label: v.style(ui.Style { color: .Some(secondary), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }),
+        highlight: v.style(ui.Style { color: .Some(strong), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }),
+        panel: v.style(ui.Style { bg: .Some(panel), gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(panel, primary, 0.09), to: panel }), border: .Some(line), border_w: 1.0, radius: 16.0, pad: ui.Insets.xy(21.0, 16.0) }),
+        action: v.style(button),
+        primary: v.style(ui.Style {
+            bg: .Some(primary), color: .Some(on_primary), border: .Some(primary),
+            hover_bg: .Some(ui.Color.mix_srgb(primary, on_primary, 0.08)),
+            pressed_bg: .Some(primary), pressed_border: .Some(fg), ..button
+        }),
+        danger: v.style(ui.Style { color: .Some(signal), border: .Some(ui.Color.mix_srgb(panel, signal, 0.35)), ..button }),
+        warning: v.style(ui.Style { color: .Some(signal) }),
+        subtle: v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), ..button }),
+        selected: v.style(ui.Style {
+            color: .Some(readable(accent, active, fg)), bg: .Some(active),
+            border: .Some(ui.Color.mix_srgb(active, accent, 0.25)), ..button
+        }),
+        input: v.style(ui.Style { bg: .Some(panel), border: .Some(line), color: .Some(fg), pressed_border: .Some(accent), border_w: 1.0, radius: 8.0 }),
+        divider: v.style(ui.Style { bg: .Some(line), radius: 2.0 }),
+        fill: v.style(ui.Style { bg: .Some(accent), radius: 2.0 }),
+        accent, track: ui.Color.mix_srgb(panel, fg, 0.15), primary_ink: primary
+    }
+}
+
+fn divider(mut v: ui.View<Msg>, t: Styles) {
+    v.rect("divider", ui.Box { style: t.divider, h: .Fixed { pt: 1.0 } })
+}
+
+fn brand(mut v: ui.View<Msg>, t: Styles) {
+    v.row("brand", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.canvas_static("drop", ui.Size { w: 30.0, h: 36.0 }) { mut c =>
+            let ink = t.accent
+            let center = ui.canvas.Pt.new(15.0, 22.0)
+            c.tri_solid(ui.canvas.Pt.new(15.0, 0.5), ui.canvas.Pt.new(3.8, 15.5), ui.canvas.Pt.new(26.2, 15.5), ink, 0)
+            c.arc(center, 6.5, 0.0, 6.28318, ui.canvas.StrokeStyle { width: 13.0, ink })
+            c.arc(center, 8.0, 1.9, 3.25, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(0xffffff) })
+        }
+        v.text("name", "Drops", t.metric)
+    }
+}
+
+fn appearance(s: State, mut v: ui.View<Msg>, t: Styles) {
+    v.row("picker", ui.Box { gap: 5.0 }) { mut v =>
+        v.button_box("blood", "Blood", .Fill, .Hug, if s.follow { t.subtle } else { t.selected }, .SetTheme(false))
+        v.button_box("omarchy", "Omarchy", .Fill, .Hug, if s.follow { t.selected } else { t.subtle }, .SetTheme(true))
+    }
+}
+
+fn sidebar(s: State, mut v: ui.View<Msg>, t: Styles) {
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 226.0 }, h: .Fill, style: t.rail, gap: 10.0 }) { mut v =>
+        brand(mut v, t)
+        v.spacer("margin", .Fill, .Fixed { pt: 22.0 })
+        v.text("group", "STORAGE", t.label)
+        v.button_box("overview", "Overview", .Fill, .Fixed { pt: 42.0 }, if s.path == "" { t.selected } else { t.subtle }, .Overview)
+        v.button_box("here", "Working folder", .Fill, .Fixed { pt: 42.0 }, if s.path != "" && s.path == s.working { t.selected } else { t.subtle }, .Here)
+        v.button_box("cache", cache_name(s), .Fill, .Fixed { pt: 42.0 }, if s.cache { t.selected } else { t.subtle }, .Cache)
+        v.spacer("middle", .Fill, .Fixed { pt: 10.0 })
+        divider(mut v, t)
+        v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+        v.text("mounts", "QUICK ACCESS", t.label)
+        v.scroll("paths", ui.Box { h: .Fill }) { mut v =>
+            v.col("shortcuts", ui.Box { gap: 4.0 }) { mut v =>
+                for i in 0..s.volumes.len() {
+                    let path = s.volumes[i].path
+                    let name = if path == "/" { "System root" } else { path.clone() }
+                    v.button_box("path${i}", name, .Fill, .Hug, if path == s.path && s.path != s.working { t.selected } else { t.subtle }, .Select(i))
+                }
+            }
+        }
+        if !s.windows {
+            v.text("theme", "APPEARANCE", t.label)
+            appearance(s, mut v, t)
+        }
+    }
+}
+
+fn gauge(mut v: ui.View<Msg>, t: Styles, space: Capacity) {
+    let usage = percent(space.used, space.total)
+    v.stack("gauge", ui.Box { w: .Fixed { pt: 124.0 }, h: .Fixed { pt: 124.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.canvas_static("ring", ui.Size { w: 124.0, h: 124.0 }) { mut c =>
+            let center = ui.canvas.Pt.new(62.0, 62.0)
+            for i in 0..60 {
+                let angle = i.to_f32() * 0.10471976 - 1.5707963
+                let ink = if i * 100 < usage * 60 { ui.Color.mix_srgb(t.primary_ink, t.accent, 0.25 + i.to_f32() / 80.0) } else { t.track }
+                c.arc(center, 54.0, angle, angle + 0.071, ui.canvas.StrokeStyle { ink, width: 12.0 })
+            }
+        }
+        v.col("reading", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+            v.text("percent", "${usage}%", t.metric)
+            v.text("used", "used", t.muted)
+        }
+    }
+}
+
+fn volumes(s: State, mut v: ui.View<Msg>, t: Styles, narrow: bool) {
+    v.scroll("volumes", ui.Box { h: .Fill }) { mut v =>
+        v.col("cards", ui.Box { gap: 16.0 }) { mut v =>
+            for i in 0..s.volumes.len() {
+                let disk = s.volumes[i]
+                if disk.group != i { continue }
+                let space = disk.space
+                v.col("disk${i}", ui.Box { style: t.panel, gap: 12.0 }) { mut v =>
+                    v.row("summary", ui.Box { gap: 24.0, align: .Center }) { mut v =>
+                        if !narrow { gauge(mut v, t, space) }
+                        v.col("stats", ui.Box { gap: 18.0 }) { mut v =>
+                            v.row("id", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                v.text("device", disk.source, t.heading)
+                                v.text("fs", disk.format, t.highlight)
+                                if narrow { v.text("usage", "${percent(space.used, space.total)}% used", t.muted) }
+                            }
+                            v.row("capacity", ui.Box { gap: 12.0 }) { mut v =>
+                                v.col("total", ui.Box { gap: 6.0 }) { mut v =>
+                                    v.text("label", "Capacity", t.muted)
+                                    v.text("value", size_text(space.total), if narrow { t.text } else { t.metric })
+                                }
+                                v.col("used", ui.Box { gap: 6.0 }) { mut v =>
+                                    v.text("label", "Used", t.muted)
+                                    v.text("value", size_text(space.used), if narrow { t.text } else { t.metric })
+                                }
+                                v.col("available", ui.Box { gap: 6.0 }) { mut v =>
+                                    v.text("label", "Available", t.muted)
+                                    v.text("value", size_text(space.available), if narrow { t.text } else { t.metric })
+                                }
+                                if !narrow && space.available != space.free_bytes {
+                                    v.col("free", ui.Box { gap: 6.0 }) { mut v =>
+                                        v.text("label", "Free incl. reserved", t.muted)
+                                        v.text("value", size_text(space.free_bytes), t.metric)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    divider(mut v, t)
+                    v.col("mounts", ui.Box { gap: 5.0 }) { mut v =>
+                        for j in i..s.volumes.len() {
+                            let mount = s.volumes[j]
+                            if mount.group != i { continue }
+                            v.row("mount${j}", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                                if !narrow { item_icon(mut v, t, true) }
+                                v.text("path", mount.path, t.text)
+                                v.spacer("space", .Fill, .Hug)
+                                if mount.space.readonly != 0 { v.text("readonly", "Read only", t.muted) }
+                                v.button_styled("choose", "Scan folder", if j == i { t.primary } else { t.action }, .Select(j))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn kind(e: Entry) -> str {
+    if e.node.boundary != 0 { return "Mount point" }
+    if e.node.directory != 0 { return "Folder" }
+    if e.node.link != 0 { return "Symbolic link" }
+    "File"
+}
+
+fn selection(s: State, mut v: ui.View<Msg>, t: Styles, narrow: bool) {
+    let e = s.entries[s.selected]
+    let title = match s.panel {
+        .Rename => "Rename item"
+        .Trash => "Move this item to ${trash_name(s)}?"
+        .Clean => "Permanently delete this item?"
+        .Details => "Item details"
+        .Closed => ""
+    }
+    v.scroll("details", ui.Box { h: .Fill }) { mut v =>
+        v.col("selection", ui.Box { style: t.panel, gap: 14.0 }) { mut v =>
+            v.text("title", title, t.heading)
+            let path = std.path.join(s.path, e.name)
+            let at = 0u64
+            let limit = if narrow { 32u64 } else { 72u64 }
+            while at < path.len() {
+                let end = if path.len() - at > limit { path.floor_char_boundary(at + limit) } else { path.len() }
+                v.text("target${at}", path[at..end], t.text)
+                at = end
+            }
+            v.text("info", "${kind(e)}   ·   Modified ${e.date}", t.muted)
+            v.text("size", "Allocated   ${size_text(e.size)}   ·   Logical   ${size_text(e.logical)}", t.muted)
+            if e.shared { v.text("shared", "Hard links share storage. Removing this item may not free all its space.", t.muted) }
+            if s.panel == .Rename {
+                v.field("new-name", "New name", s.rename_value, ui.FieldSpec { style: t.input }) { move value => .RenameValue(move value) }
+            }
+            if s.panel == .Clean {
+                v.text("warning", "This permanently deletes the item and its contents.", t.warning)
+                v.text("close", "Close the associated app before continuing.", t.text)
+            }
+            if s.panel == .Trash { v.text("trash-info", "You can restore this item from ${trash_name(s)}.", t.muted) }
+            divider(mut v, t)
+            v.row("confirm", ui.Box { gap: 10.0 }) { mut v =>
+                v.button_styled("cancel", if s.panel == .Details { "Back" } else { "Cancel" }, t.action, .Cancel)
+                match s.panel {
+                    .Rename => v.button_styled("save", "Save name", t.primary, .Confirm)
+                    .Clean => v.button_styled("clean", "Delete permanently", t.danger, .Confirm)
+                    .Trash => v.button_styled("trash", "Move to ${trash_name(s)}", t.danger, .Confirm)
+                    .Details => {
+                        v.button_styled("launch", "Open", t.action, .Open(s.selected))
+                        if actionable(s, e, .Rename) {
+                            v.button_styled("rename", "Rename", t.action, .Ask(s.selected, .Rename))
+                        }
+                    }
+                    .Closed => {}
+                }
+            }
+            if s.panel == .Details && actionable(s, e, .Trash) {
+                v.row("remove", ui.Box { gap: 10.0 }) { mut v =>
+                    v.button_styled("trash", "Move to ${trash_name(s)}…", t.danger, .Ask(s.selected, .Trash))
+                    if actionable(s, e, .Clean) { v.button_styled("clean", "Clear item…", t.danger, .Ask(s.selected, .Clean)) }
+                }
+            }
+        }
+    }
+}
+
+fn item_icon(mut v: ui.View<Msg>, t: Styles, directory: bool) {
+    v.canvas_static("icon", ui.Size { w: 20.0, h: 20.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { ink: t.accent, width: 1.6 }
+        if directory {
+            c.line(ui.canvas.Pt.new(2.0, 3.0), ui.canvas.Pt.new(8.0, 3.0), st)
+            c.line(ui.canvas.Pt.new(8.0, 3.0), ui.canvas.Pt.new(11.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(11.0, 6.0), ui.canvas.Pt.new(18.0, 6.0), st)
+            c.line(ui.canvas.Pt.new(18.0, 6.0), ui.canvas.Pt.new(18.0, 17.0), st)
+            c.line(ui.canvas.Pt.new(2.0, 17.0), ui.canvas.Pt.new(18.0, 17.0), st)
+            c.line(ui.canvas.Pt.new(2.0, 3.0), ui.canvas.Pt.new(2.0, 17.0), st)
+        } else {
+            c.line(ui.canvas.Pt.new(4.0, 2.0), ui.canvas.Pt.new(16.0, 2.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 2.0), ui.canvas.Pt.new(4.0, 18.0), st)
+            c.line(ui.canvas.Pt.new(4.0, 18.0), ui.canvas.Pt.new(16.0, 18.0), st)
+            c.line(ui.canvas.Pt.new(16.0, 2.0), ui.canvas.Pt.new(16.0, 18.0), st)
+            c.line(ui.canvas.Pt.new(7.0, 7.0), ui.canvas.Pt.new(13.0, 7.0), st)
+            c.line(ui.canvas.Pt.new(7.0, 11.0), ui.canvas.Pt.new(11.0, 11.0), st)
+        }
+    }
+}
+
+fn meter(mut v: ui.View<Msg>, t: Styles, width: f32, part: u64, total: u64) {
+    let fraction = if part >= total { 1.0f32 } else { part.to_f32() / total.to_f32() }
+    v.row("track", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 5.0 }, style: t.divider }) { mut v =>
+        if total > 0 && part > 0 {
+            let fill = if width * fraction < 2.0 { 2.0f32 } else { width * fraction }
+            v.rect("used", ui.Box { w: .Fixed { pt: fill }, h: .Fixed { pt: 5.0 }, style: t.fill })
+        }
+    }
+}
+
+fn entry_row(s: State, i: u64, mut v: ui.View<Msg>, t: Styles, narrow: bool) {
+    let e = s.entries[i]
+    let name = if e.name == "" { "Invalid UTF-8 name" } else { e.name.clone() }
+    let status = if e.partial { "   ·   Partial" } else if e.shared { "   ·   Hard links" } else { "" }
+    v.col("item${i}", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            if !narrow { item_icon(mut v, t, e.node.directory != 0) }
+            v.col("name", ui.Box { gap: 5.0 }) { mut v =>
+                v.text("label", name, t.text)
+                v.text("info", "${kind(e)}   ·   ${e.date}${status}", t.muted)
+            }
+            if e.node.boundary == 0 {
+                v.col("bytes", ui.Box { w: .Fixed { pt: if narrow { 84.0 } else { 130.0 } }, gap: 5.0 }) { mut v =>
+                    v.text("allocated", size_text(e.size), t.text)
+                    if !narrow { v.text("logical", "Logical   ${size_text(e.logical)}", t.muted) }
+                }
+                if !narrow && !s.scanning && s.measured > 0 {
+                    v.col("ratio", ui.Box { w: .Fixed { pt: 108.0 }, gap: 7.0 }) { mut v =>
+                        let value = percent(e.size, s.measured)
+                        v.text("share", if value == 0 && e.size > 0 { "<1%" } else { "${value}%" }, t.muted)
+                        meter(mut v, t, 90.0, e.size, s.measured)
+                    }
+                }
+            }
+            if e.name != "" {
+                v.row("actions", ui.Box { w: .Fixed { pt: if narrow { 160.0 } else { 250.0 } }, justify: .End, gap: 6.0 }) { mut v =>
+                    if e.node.directory != 0 { v.button_styled("enter", "Browse", t.action, .Enter(i)) }
+                    else if e.node.boundary == 0 { v.button_styled("open", "Open", t.action, .Open(i)) }
+                    if actionable(s, e, .Details) { v.button_styled("details", "Details", t.action, .Ask(i, .Details)) }
+                    if !narrow && actionable(s, e, .Clean) { v.button_styled("clean", "Clear…", t.danger, .Ask(i, .Clean)) }
+                }
+            }
+        }
+        divider(mut v, t)
+    }
+}
+
+fn browser(s: State, mut v: ui.View<Msg>, t: Styles, narrow: bool) {
+    let space = s.space
+    let mode = if space.readonly != 0 { "   ·   Read only" } else { "" }
+    v.row("location", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        if !is_root(s) { v.button_styled("up", "Up", t.action, .Up) }
+        v.text("path", s.path, t.text)
+    }
+    if s.panel != .Closed {
+        selection(s, mut v, t, narrow)
+        return
+    }
+    v.row("space", ui.Box { style: t.panel, gap: 12.0, align: .Center }) { mut v =>
+        v.col("stats", ui.Box { gap: 7.0 }) { mut v =>
+            v.text("available", "${size_text(space.available)} available of ${size_text(space.total)}${mode}", t.heading)
+            v.text("totals", "Used   ${size_text(space.used)}     ·     Free   ${size_text(space.free_bytes)}", t.muted)
+        }
+        if space.total > 0 && !narrow {
+            meter(mut v, t, 180.0, space.used, space.total)
+            v.text("usage", "${percent(space.used, space.total)}% used", t.highlight)
+        }
+    }
+    if s.cache { v.text("cache-help", if s.windows { "Review temporary files carefully. Close the associated app before deleting an item." } else { "Close the relevant app before clearing its cache. Apps may recreate these files." }, t.muted) }
+    if s.errors > 0 { v.text("partial", "Partial results. Some items could not be scanned.", t.warning) }
+    let count = if s.processed == 1 { "1 item" } else { "${s.processed} items" }
+    let label = if s.scanning { "Scanning…" } else { "Allocated" }
+    v.row("tools", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text("summary", "${label}   ${size_text(s.measured)}   ·   ${count}", t.text)
+        v.spacer("gap", .Fill, .Hug)
+        if !narrow {
+            v.field("search", "Search this folder", s.search, ui.FieldSpec { w: .Fixed { pt: 260.0 }, style: t.input }) { move value => .Search(move value) }
+        }
+    }
+    if narrow { v.field("search-small", "Search this folder", s.search, ui.FieldSpec { style: t.input }) { move value => .Search(move value) } }
+    let matches = 0u64
+    let page_size = 60u64
+    let visible: Vec<u64> = []
+    if s.search == "" {
+        matches = s.entries.len()
+        let first = s.page * page_size
+        let end = if first + page_size < matches { first + page_size } else { matches }
+        for i in first..end { visible.push(i) }
+    } else {
+        let query = std.text.ascii_lower_str(s.search)
+        for i in 0..s.entries.len() {
+            if std.text.ascii_lower_str(s.entries[i].name).contains(query) {
+                if matches / page_size == s.page { visible.push(i) }
+                matches += 1
+            }
+        }
+    }
+    if matches > page_size {
+        v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            if s.page > 0 { v.button_styled("prev", "Previous", t.action, .Page(s.page - 1)) }
+            v.text("number", "Page ${s.page + 1} of ${(matches - 1) / page_size + 1}", t.muted)
+            if matches > (s.page + 1) * page_size { v.button_styled("next", "Next", t.action, .Page(s.page + 1)) }
+        }
+    }
+    if matches == 0 && !s.scanning {
+        v.text("empty", if s.search == "" { "No visible items." } else { "No matching items." }, t.muted)
+    }
+    v.scroll("entries${s.generation}-${s.page}", ui.Box { h: .Fill }) { mut v =>
+        v.col("list", ui.Box { gap: 10.0 }) { mut v =>
+            for i in visible { entry_row(s, i, mut v, t, narrow) }
+        }
+    }
+}
+
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = styles(mut v, s.palette)
+    let width = v.width()
+    let compact = width < 1000.0 || v.height() < 530.0
+    let narrow = width < 740.0
+    let home = s.path == ""
+    let title = if home { "Storage overview" } else if s.cache { cache_name(s) } else { "File explorer" }
+    v.row("root", ui.Box { h: .Fill, style: t.canvas }) { mut v =>
+        if !compact { sidebar(s, mut v, t) }
+        v.col("main", ui.Box { h: .Fill, gap: 15.0, pad: ui.Insets.all(if narrow { 14.0 } else { 30.0 }) }) { mut v =>
+            if compact {
+                v.row("nav", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    v.button_styled("home", "Overview", if home { t.selected } else { t.action }, .Overview)
+                    v.button_styled("here", "Folder", t.action, .Here)
+                    v.button_styled("cache", if s.windows { "Temp" } else { "Cache" }, if s.cache { t.selected } else { t.action }, .Cache)
+                    v.spacer("gap", .Fill, .Hug)
+                    if !s.windows { v.button_styled("mode", if s.follow { "Use Blood" } else { "Use Omarchy" }, t.action, .SetTheme(!s.follow)) }
+                }
+            }
+            v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("title", title, if narrow { t.metric } else { t.title })
+                v.spacer("spacer", .Fill, .Hug)
+                if s.scanning { v.button_styled("stop", "Stop scan", t.danger, .Stop) }
+                else { v.button_styled("refresh", "Refresh", t.action, .Refresh) }
+            }
+            if s.theme_missing { v.text("fallback", "Omarchy palette unavailable. Using Blood until the theme is readable.", t.warning) }
+            if s.notice != "" { v.text("notice", s.notice, if s.success { t.highlight } else { t.warning }) }
+            if home {
+                v.text("description", "Local volumes and mount points. Scan a folder to see what takes up space.", t.muted)
+                volumes(s, mut v, t, narrow)
+            } else { browser(s, mut v, t, narrow) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Disk, std.sys.Host } {
+        let state = State {}
+        overview(mut state)
+        defer Disk.stop()
+        let status = ui.run("Drops", 1160.0, 800.0, move state, draw, { (mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> => on(mut s, move msg, move cmds) })
+        if status != 0 { std.sys.Stdio.eprintln("Drops could not open its window. Check your desktop session and graphics driver.") }
+        status
+    }
+}

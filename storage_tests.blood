@@ -1,0 +1,118 @@
+namespace drops
+
+test "binary units and percentages" {
+    assert size_text(0) == "0 B"
+    assert size_text(1023) == "1023 B"
+    assert size_text(1536) == "1.5 KiB"
+    assert size_text(1073741824) == "1.0 GiB"
+    assert size_text(std.u64.MAX) == "15.9 EiB"
+    assert percent(0, 0) == 0
+    assert percent(30, 500) == 6
+    assert percent(std.u64.MAX, std.u64.MAX) == 100
+}
+
+test "scans skip nested mounts and count hard links once" {
+    let s = State {}
+    let node = Node { inode: 23, allocated: 4096, logical: 8000, links: 2 }
+    s.entries.push(Entry { name: "a", date: "", node: node.clone() })
+    account(mut s, node)
+    account(mut s, node)
+    account(mut s, Node { allocated: 1024, boundary: 1 })
+    assert s.entries[0].nested
+    assert s.entries[0].shared
+    assert s.entries[0].logical == 8000
+    assert s.measured == 4096
+    s.entries.push(Entry { name: "b", date: "", node: Node {} })
+    account(mut s, Node { allocated: 8192, logical: 40000 })
+    finish(mut s)
+    assert s.entries[0].name == "b"
+    assert s.measured == 12288
+}
+
+test "cleanup requires a completed cache scan" {
+    let s = State {}
+    let e = Entry { name: "thumbnails", date: "", node: Node { directory: 1 } }
+    assert !actionable(s, e, .Clean)
+    s.cache = true
+    assert actionable(s, e, .Clean)
+    s.scanning = true
+    assert !actionable(s, e, .Clean)
+    s.scanning = false
+    e.nested = true
+    assert !actionable(s, e, .Clean)
+    e.nested = false
+    e.node.link = 1
+    assert !actionable(s, e, .Clean)
+    e.node.boundary = 1
+    assert !actionable(s, e, .Trash)
+    assert !actionable(s, e, .Rename)
+}
+
+test "native scan, refresh and rename without overwriting" {
+    provide { std.sys.Host, Disk } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        defer Disk.stop()
+        let sub = temp.join("folder")?
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.write_text(std.path.join(sub, ".hidden"), "sample")?
+        std.sys.Fs.symlink(sub, temp.join("link")?)?
+        let s = State {}
+        start(mut s, temp.path(), 0, false)
+        while s.scanning { batch(mut s) }
+        assert s.errors == 0
+        assert s.processed == 3
+        assert s.entries.len() == 2
+        assert s.space.total > 0
+        let i = if s.entries[0].name == "folder" { 0u64 } else { 1u64 }
+        assert s.entries[i].logical >= 5
+        assert Disk.rename("folder", s.entries[i].node, "link") == 0
+        assert Disk.rename("folder", s.entries[i].node, "../other") == 0
+        assert Disk.clean("folder", s.entries[i].node) == 0
+        assert Disk.rename("folder", s.entries[i].node, "other") == 1
+        refresh(mut s)
+        while s.scanning { batch(mut s) }
+        assert s.entries.len() == 2
+        assert std.sys.Fs.exists(temp.join("other")?)?
+    }
+}
+
+test "cancelled scans discard late batches" {
+    provide { std.sys.Host, Disk } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        defer Disk.stop()
+        let dir = temp.join("sample")?
+        std.sys.Fs.make_dir_all(dir)?
+        for i in 0..2100 {
+            std.sys.write_text(std.path.join(dir, "file${i}"), "")?
+        }
+        let s = State {}
+        start(mut s, temp.path(), 0, false)
+        let old = s.generation
+        batch(mut s)
+        assert s.scanning && s.processed < 2101
+        let _ = on(mut s, .Stop, ui.Cmds.new<Msg>())
+        assert !s.scanning && s.errors > 0
+        let _ = on(mut s, .Refresh, ui.Cmds.new<Msg>())
+        let first = s.processed
+        assert s.scanning && s.generation != old
+        let _ = on(mut s, .Tick(old), ui.Cmds.new<Msg>())
+        assert s.processed == first
+        let id = s.generation
+        let _ = on(mut s, .Tick(id), ui.Cmds.new<Msg>())
+        assert !s.scanning && s.errors == 0 && s.processed == 2101
+    }
+}
+
+test "Omarchy colors override the Blood palette only when valid" {
+    let theme = "background = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"#7aa2f7\"\nred = \"#f7768e\"\ndark_background = \"#13141c\"\nlighter_background = \"#24283b\""
+    let palette = parse_palette(theme) ?? Palette {}
+    assert palette.accent == 0x7aa2f7
+    assert palette.background == 0x1a1b26
+    assert parse_palette(theme.replace("#7aa2f7", "#xx0011")) == .None
+    assert parse_palette(theme.replace("#a9b1d6", "#1a1b26")) == .None
+    assert parse_palette("") == .None
+    let light = parse_palette(theme.replace("#1a1b26", "#ffffff").replace("#a9b1d6", "#121212")) ?? Palette {}
+    assert light.background == 0xffffff
+}

@@ -1,0 +1,218 @@
+namespace drops
+
+@repr(C) @derive(Copy)
+pub struct Capacity {
+    total: u64 = 0
+    used: u64 = 0
+    available: u64 = 0
+    free_bytes: u64 = 0
+    readonly: u64 = 0
+    mount: u64 = 0
+}
+
+@repr(C)
+pub struct Node {
+    depth: u64 = 0
+    directory: u64 = 0
+    link: u64 = 0
+    boundary: u64 = 0
+    allocated: u64 = 0
+    logical: u64 = 0
+    inode: u64 = 0
+    links: u64 = 0
+    changed: u64 = 0
+    nanos: u64 = 0
+    modified: u64 = 0
+}
+
+extern service Disk {
+    fn windows() -> u64 = "drops_windows"
+    fn mounts() -> u64 = "drops_mounts"
+    fn volume(mut space: Capacity) -> u64 = "drops_volume"
+    fn mount_path() -> std.ffi.CStr = "drops_mount_path"
+    fn source() -> std.ffi.CStr = "drops_source"
+    fn format() -> std.ffi.CStr = "drops_format"
+    fn open(path: [u8], mount: u64, cache: u64, mut space: Capacity) -> u64 = "drops_open"
+    fn path() -> std.ffi.CStr = "drops_path"
+    fn next(mut node: Node) -> i64 = "drops_next"
+    fn name() -> std.ffi.CStr = "drops_name"
+    fn date(seconds: u64) -> std.ffi.CStr = "drops_date"
+    fn stop() = "drops_stop"
+    fn desktop(name: [u8], node: Node, trash: u64) -> u64 = "drops_desktop"
+    fn rename(name: [u8], node: Node, dest: [u8]) -> u64 = "drops_rename"
+    fn clean(name: [u8], node: Node) -> u64 = "drops_clean"
+}
+
+pub struct Volume { path: str, source: str, format: str, space: Capacity, group: u64 }
+pub struct Entry {
+    name: str
+    date: str
+    node: Node
+    size: u64 = 0
+    logical: u64 = 0
+    shared: bool = false
+    partial: bool = false
+    nested: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Panel { Closed, Details, Rename, Trash, Clean }
+
+pub struct State {
+    windows: bool = false
+    working: str = ""
+    palette: Palette = Palette {}
+    follow: bool = false
+    theme_epoch: u64 = 0
+    theme_missing: bool = false
+    volumes: Vec<Volume> = []
+    path: str = ""
+    space: Capacity = Capacity {}
+    cache: bool = false
+    scanning: bool = false
+    generation: u64 = 0
+    processed: u64 = 0
+    errors: u64 = 0
+    measured: u64 = 0
+    seen: Set<u64> = Set.new<u64>()
+    entries: Vec<Entry> = []
+    search: str = ""
+    page: u64 = 0
+    selected: u64 = 0
+    rename_value: str = ""
+    panel: Panel = .Closed
+    notice: str = ""
+    success: bool = false
+}
+
+fn size_text(bytes: u64) -> str {
+    if bytes < 1024 { return "${bytes} B" }
+    let units: [str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let unit = 1024u64
+    let i = 0u64
+    while bytes / unit >= 1024 && i < 5 {
+        unit *= 1024
+        i += 1
+    }
+    let tenths = (bytes % unit) * 10 / unit
+    "${bytes / unit}.${tenths} ${units[i]}"
+}
+
+fn percent(part: u64, total: u64) -> u64 {
+    if total == 0 { return 0 }
+    if part >= total { return 100 }
+    (part.to_f64() * 100.0 / total.to_f64()).to_u64()
+}
+
+fn overview(mut s: State) needs { Disk } {
+    Disk.stop()
+    s = State { windows: Disk.windows() != 0, generation: s.generation + 1, palette: s.palette, follow: s.follow, theme_epoch: s.theme_epoch, theme_missing: s.theme_missing }
+    if Disk.mounts() == 0 {
+        s.notice = "Could not enumerate local volumes."
+        return
+    }
+    let space = Capacity {}
+    while Disk.volume(mut space) != 0 {
+        let path = Disk.mount_path().to_str() ?? ""
+        if path == "" { continue }
+        let source = Disk.source().to_str() ?? "Unknown device"
+        let format = Disk.format().to_str() ?? "?"
+        let group = s.volumes.len()
+        for i in 0..s.volumes.len() {
+            let other = s.volumes[i]
+            if other.source == source && other.format == format && other.space.total == space.total {
+                group = i
+                break
+            }
+        }
+        s.volumes.push(Volume { path: move path, source: move source, format: move format, space, group })
+    }
+    if s.volumes.is_empty() { s.notice = "No accessible local volumes found." }
+}
+
+fn start(mut s: State, path: str, mount: u64, cache: bool) needs { Disk } {
+    let space = Capacity {}
+    s.panel = .Closed
+    s.success = false
+    if Disk.open(path, mount, if cache { 1u64 } else { 0u64 }, mut space) == 0 {
+        s.notice = if cache { "User cache unavailable. Check the cache location, ownership and permissions." }
+                   else { "Cannot open ${path}. Check permissions or refresh the volume list." }
+        return
+    }
+    let resolved = Disk.path().to_str() ?? ""
+    if resolved == "" {
+        overview(mut s)
+        s.notice = "This path cannot be displayed as UTF-8."
+        return
+    }
+    s.path = move resolved
+    s.space = space
+    s.cache = cache
+    s.scanning = true
+    s.generation += 1
+    s.processed = 0
+    s.errors = 0
+    s.measured = 0
+    s.seen.clear()
+    s.entries.clear()
+    s.search = ""
+    s.page = 0
+    s.notice = ""
+}
+
+fn is_root(s: State) -> bool {
+    s.path == "/" || (s.windows && s.path.len() == 3 && s.path.ends_with(":/"))
+}
+
+fn parent_path(s: State) -> str {
+    if !s.windows { return std.path.parent(s.path) ?? "/" }
+    let slash = std.text.rfind(s.path, "/") ?? 0
+    if slash <= 2 { return s.path[0..3].clone() }
+    s.path[0..slash].clone()
+}
+
+fn account(mut s: State, node: Node) {
+    let index = s.entries.len() - 1
+    if node.boundary != 0 {
+        s.entries[index].nested = true
+        return
+    }
+    if node.directory == 0 && node.links > 1 {
+        s.entries[index].shared = true
+        if !s.seen.insert(node.inode) { return }
+    }
+    s.measured += node.allocated
+    s.entries[index].size += node.allocated
+    s.entries[index].logical += node.logical
+}
+
+fn finish(mut s: State) {
+    s.scanning = false
+    s.seen.clear()
+    s.entries.sort_by { a, b =>
+        if a.size == b.size { a.name.cmp(b.name) } else { b.size.cmp(a.size) }
+    }
+}
+
+fn batch(mut s: State) needs { Disk } {
+    let node = Node {}
+    for _ in 0..2048 {
+        let result = Disk.next(mut node)
+        if result == 0 {
+            finish(mut s)
+            return
+        }
+        if result != 1 { s.errors += 1 }
+        if result < 0 {
+            if node.depth > 1 && !s.entries.is_empty() { s.entries[s.entries.len() - 1].partial = true }
+            continue
+        }
+        s.processed += 1
+        if node.depth == 1 {
+            let name = Disk.name().to_str() ?? ""
+            s.entries.push(Entry { name: move name, node: node.clone(), date: Disk.date(node.modified).to_str() ?? "?" })
+        }
+        account(mut s, node)
+        if result == 2 { s.entries[s.entries.len() - 1].partial = true }
+    }
+}

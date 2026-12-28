@@ -1,0 +1,21 @@
+name: Build Windows alpha
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile and package Drops
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -DownloadCompiler
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Drops-windows-x86_64
+          path: dist/Drops-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 5

@@ -1,0 +1,17 @@
+.local/
+vendor/
+drops-app
+dist/
+*.exe
+*.pkg.tar.zst
+*.zip
+*.tar.gz
+__pycache__/
+*.pdb
+*.obj
+*.o
+.env
+.env.*
+
+packaging/pkg/
+packaging/src/
