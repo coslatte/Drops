@@ -1,16 +1,20 @@
 # Drops
 
-**v0.1.0-alpha.1** · A desktop storage explorer built with [Blood](https://github.com/anomalyco/blood) 0.0.23 for Arch Linux and Windows x64.
+[**v0.1.0-alpha.1**](https://github.com/coslatte/Drops/releases/tag/v0.1.0-alpha.1) · A desktop storage explorer built with [Blood](https://github.com/anomalyco/blood) 0.0.23 for Arch Linux and Windows x64.
 
-This is an early alpha. The release builds have not been runtime-tested. Review the full path before changing files. Keep backups and use a standard user account.
+[![Drops on Arch Linux showing storage usage, file browsing, item details, renaming, Trash and cache cleanup in four themes](docs/preview.png)](docs/screenshots/README.md)
+
+[Compare all 32 screenshots](docs/screenshots/README.md) · Eight views in the native Blood theme and three Omarchy themes, captured on Arch Linux with sample files.
+
+This is an early alpha. The release builds have not undergone functional testing. Review the full path before changing files. Keep backups and use a standard user account.
 
 ## Installation
 
-Download the asset for your platform from [GitHub Releases](https://github.com/coslatte/Drops/releases). Access requires a GitHub account with permission to read this private repository. Compare the download with `SHA256SUMS.txt`.
+Download the asset for your platform from [GitHub Releases](https://github.com/coslatte/Drops/releases). Compare the download with [`SHA256SUMS.txt`](https://github.com/coslatte/Drops/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt).
 
 ### Arch Linux x86_64
 
-Install a Vulkan driver for your GPU, then run the following from the download directory.
+Download the [Arch Linux package](https://github.com/coslatte/Drops/releases/download/v0.1.0-alpha.1/drops-0.1.0_alpha.1-1-x86_64.pkg.tar.zst). Install a Vulkan driver for your GPU, then run the following from the download directory.
 
 ```sh
 sudo pacman -U ./drops-0.1.0_alpha.1-1-x86_64.pkg.tar.zst
