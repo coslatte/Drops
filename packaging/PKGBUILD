@@ -1,4 +1,4 @@
-pkgname=drops
+pkgname=drops-storage-explorer
 pkgver=0.1.0_alpha.1
 pkgrel=1
 pkgdesc='Desktop storage explorer and cache manager (alpha)'

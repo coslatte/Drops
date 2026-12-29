@@ -14,10 +14,10 @@ Download the asset for your platform from [GitHub Releases](https://github.com/c
 
 ### Arch Linux x86_64
 
-Download the [Arch Linux package](https://github.com/coslatte/Drops/releases/download/v0.1.0-alpha.1/drops-0.1.0_alpha.1-1-x86_64.pkg.tar.zst). Install a Vulkan driver for your GPU, then run the following from the download directory.
+Download the [Arch Linux package](https://github.com/coslatte/Drops/releases/download/v0.1.0-alpha.1/drops-storage-explorer-0.1.0_alpha.1-1-x86_64.pkg.tar.zst). Install a Vulkan driver for your GPU, then run the following from the download directory.
 
 ```sh
-sudo pacman -U ./drops-0.1.0_alpha.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./drops-storage-explorer-0.1.0_alpha.1-1-x86_64.pkg.tar.zst
 drops
 ```
 
