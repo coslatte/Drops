@@ -14,10 +14,10 @@ Download the asset for your platform from [GitHub Releases](https://github.com/c
 
 ### Arch Linux x86_64
 
-Download the [Arch Linux package](https://github.com/coslatte/Drops/releases/download/v0.1.0-alpha.1/drops-0.1.0_alpha.1-1-x86_64.pkg.tar.zst). Install a Vulkan driver for your GPU, then run the following from the download directory.
+Download the [Arch Linux package](https://github.com/coslatte/Drops/releases/download/v0.1.0-alpha.1/drops-storage-explorer-0.1.0_alpha.1-1-x86_64.pkg.tar.zst). Install a Vulkan driver for your GPU, then run the following from the download directory.
 
 ```sh
-sudo pacman -U ./drops-0.1.0_alpha.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./drops-storage-explorer-0.1.0_alpha.1-1-x86_64.pkg.tar.zst
 drops
 ```
 
@@ -72,3 +72,7 @@ pwsh -File scripts/build-windows.ps1 -DownloadCompiler
 The script downloads the pinned Windows toolchain, verifies its SHA-256 digest, compiles `dist/windows/Drops.exe` and packages `dist/Drops-windows-x86_64.zip`. Omit `-DownloadCompiler` when Blood 0.0.23 is already on PATH. The manual GitHub Actions workflow runs the same build for an alpha tag and uploads the ZIP to its matching draft release.
 
 Third-party notices are included under `licenses/`.
+
+## Screenshots
+
+After building on Arch Linux, run `scripts/screenshots.sh` to refresh the gallery and README preview. See the [capture requirements and options](docs/screenshots/README.md#regenerate-the-gallery).
