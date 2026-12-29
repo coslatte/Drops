@@ -16,3 +16,22 @@ Captured from the [Arch Linux alpha](https://github.com/coslatte/Drops/releases/
 | **Move to Trash** | [![Move to Trash in Blood](blood/trash.png)](blood/trash.png) | [![Move to Trash in Tokyo Night](tokyo-night/trash.png)](tokyo-night/trash.png) | [![Move to Trash in Catppuccin Latte](catppuccin-latte/trash.png)](catppuccin-latte/trash.png) | [![Move to Trash in Everforest](everforest/trash.png)](everforest/trash.png) |
 | **User cache** | [![User cache in Blood](blood/cache.png)](blood/cache.png) | [![User cache in Tokyo Night](tokyo-night/cache.png)](tokyo-night/cache.png) | [![User cache in Catppuccin Latte](catppuccin-latte/cache.png)](catppuccin-latte/cache.png) | [![User cache in Everforest](everforest/cache.png)](everforest/cache.png) |
 | **Clear cache** | [![Clear cache in Blood](blood/clear.png)](blood/clear.png) | [![Clear cache in Tokyo Night](tokyo-night/clear.png)](tokyo-night/clear.png) | [![Clear cache in Catppuccin Latte](catppuccin-latte/clear.png)](catppuccin-latte/clear.png) | [![Clear cache in Everforest](everforest/clear.png)](everforest/clear.png) |
+
+## Regenerate the gallery
+
+Run these commands from the repository root on Arch Linux after [building Drops](../../README.md). Allow about 300 MiB of free space in `/tmp` for the samples and additional space for Chromium and the images.
+
+```sh
+sudo pacman -S --needed xorg-server-xvfb xorg-xauth xdotool imagemagick chromium noto-fonts util-linux
+scripts/screenshots.sh
+```
+
+The script opens `dist/arch/bin/drops` on a private Xvfb display with a temporary home, sample projects and a disposable cache. It reads `colors.toml` from the `tokyo-night`, `catppuccin-latte` and `everforest` folders under `/usr/share/omarchy/themes`. Your desktop theme stays unchanged.
+
+The script checks the dimensions of all 32 screenshots and renders the [HTML template](../../scripts/preview.html) with Chromium before copying images into `docs/screenshots/` and `docs/preview.png`.
+
+- Use `scripts/screenshots.sh --output .local/gallery` to review a separate copy.
+- Use `scripts/screenshots.sh --preview-only` to rebuild just the mosaic from the existing PNGs. This requires Chromium, Noto Sans and ImageMagick.
+- Use `--binary FILE` or `--themes DIR` to override the executable or palette directory.
+
+Review the images before publishing. Disk usage can reflect the host system. If controls move, update the click coordinates in [screenshots.sh](../../scripts/screenshots.sh) for the 1160 × 800 window.
