@@ -5,10 +5,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
 if ($DownloadCompiler) {
-    $archive = Join-Path $env:TEMP 'blood-0.0.23-windows-x86_64.zip'
+    $archive = Join-Path $env:TEMP 'blood-0.0.26-windows-x86_64.zip'
     $toolchain = Join-Path $env:TEMP ("drops-compiler-" + [guid]::NewGuid().ToString('N'))
-    Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip' -OutFile $archive
-    if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc') {
+    Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-windows-x86_64.zip' -OutFile $archive
+    if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb') {
         throw 'The Blood download does not match the pinned SHA-256 digest.'
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $toolchain
