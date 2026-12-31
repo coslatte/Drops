@@ -1,6 +1,6 @@
 # Drops
 
-[**v0.1.0-alpha.1**](https://github.com/coslatte/Drops/releases/tag/v0.1.0-alpha.1) · A desktop storage explorer built with [Blood](https://github.com/anomalyco/blood) 0.0.23 for Arch Linux and Windows x64.
+[**v0.1.0-alpha.1**](https://github.com/coslatte/Drops/releases/tag/v0.1.0-alpha.1) · A desktop storage explorer built with [Blood](https://github.com/anomalyco/blood) 0.0.26 for Arch Linux and Windows x64.
 
 [![Drops on Arch Linux showing storage usage, file browsing, item details, renaming, Trash and cache cleanup in four themes](docs/preview.png)](docs/screenshots/README.md)
 
@@ -51,7 +51,7 @@ Install the build tools, graphical dependencies and Blood.
 
 ```sh
 sudo pacman -S --needed base-devel clang git python curl wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 vulkan-icd-loader glib2 xdg-utils
-sh install.sh --version 0.0.23
+sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 python3 scripts/build-arch.py
 (cd packaging && makepkg -f)
@@ -61,7 +61,7 @@ The build stages verified Blood packages and the pinned wgpu-native headers in a
 
 ### Windows
 
-Install Git, PowerShell 7.3+, LLVM with Clang and lld-link, and Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows 10 or 11 SDK. Use an x64 developer shell. See [Blood's Windows guide](https://github.com/anomalyco/blood/blob/v0.0.23/docs/windows-bootstrap.md).
+Install Git, PowerShell 7.3+, LLVM with Clang and lld-link, and Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows 10 or 11 SDK. Use an x64 developer shell. See [Blood's Windows guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/windows-bootstrap.md).
 
 ```powershell
 git clone -c core.autocrlf=false https://github.com/coslatte/Drops.git
@@ -69,7 +69,7 @@ Set-Location Drops
 pwsh -File scripts/build-windows.ps1 -DownloadCompiler
 ```
 
-The script downloads the pinned Windows toolchain, verifies its SHA-256 digest, compiles `dist/windows/Drops.exe` and packages `dist/Drops-windows-x86_64.zip`. Omit `-DownloadCompiler` when Blood 0.0.23 is already on PATH. The manual GitHub Actions workflow runs the same build for an alpha tag and uploads the ZIP to its matching draft release.
+The script downloads the pinned Windows toolchain, verifies its SHA-256 digest, compiles `dist/windows/Drops.exe` and packages `dist/Drops-windows-x86_64.zip`. Omit `-DownloadCompiler` when Blood 0.0.26 is already on PATH. The manual GitHub Actions workflow runs the same build for an alpha tag and uploads the ZIP to its matching draft release.
 
 Third-party notices are included under `licenses/`.
 
